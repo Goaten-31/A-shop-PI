@@ -4,7 +4,7 @@ from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy.ext.declarative import declarative_base
 
 from pydantic import BaseModel
-from typing import Optional, List
+from typing import Optional, List, ClassVar
 
 from dotenv import load_dotenv
 import os
@@ -19,14 +19,12 @@ host = os.getenv("DB_HOST")
 port = os.getenv("DB_PORT")
 db_name = os.getenv("DB_NAME")
 
-db_url = f"postgresql+psycopg2://{user}:{password}@{host}:{port}/{db_name}"
+db_url = f"postgresql://{user}:{password}@{host}:{port}/{db_name}"
 engine = create_engine(db_url)
 SessionLocale = sessionmaker(autocommit=False,autoflush=False, bind=engine)
 Base = declarative_base()
 
-shoppi_database = SessionLocale()
-
-class Product(BaseModel):
+class ProductDB(Base):
     __tablename__ = "products"
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String(128), nullable=False, unique=True)
@@ -47,25 +45,40 @@ class ProductResponse(BaseModel):
     class Config:
         from_attributes = True
 
-Base.metadata.create_all(engine)
+Base.metadata.create_all(bind=engine)
+
+def get_db():
+    db = SessionLocale()
+    try:
+        yield db
+    finally:
+        db.close()
+
+get_db()
 
 @app.get("/")
 def root():
     raise HTTPException( 200,detail="Working Gateway, HTTP Response Code: 200")
 
 @app.get("/products/{id}", response_model=ProductResponse)
-def get_product(id: int):
-    product = shoppi_database.query(Product).filter(Product.id == id).first()
+def get_product(id: int, db: Session = Depends(get_db)):
+    product = db.query(ProductDB).filter(ProductDB.id == id).first()
     if not product:
         raise HTTPException(status_code=404, detail="Product Not Found")
     return product
 
-@app.post("/add-to-table")
-def add_product(product: Product):
-    if shoppi_database.query(Product).filter(Product.name == product.name).first():
+@app.post("/products/add-to-table", response_model=ProductResponse)
+def add_product(productdb: ProductCreate, db: Session = Depends(get_db)):
+    if db.query(ProductDB).filter(ProductDB.name == productdb.name).first():
         raise HTTPException(status_code=400, detail="Product Already Exists")
 
-    shoppi_database.add(product)
-    shoppi_database.commit()
-    shoppi_database.refresh(product)
-    return product
+    productdb = ProductDB(
+        name=productdb.name,
+        description=productdb.description,
+        quantity=productdb.quantity
+    )
+
+    db.add(productdb)
+    db.commit()
+    db.refresh(productdb)
+    return productdb
